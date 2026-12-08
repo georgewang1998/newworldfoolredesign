@@ -8,7 +8,7 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { getStore } from "@netlify/blobs";
-import { tapes, ARG_TIMER_MS, normalizeArgPassword } from "../../src/data/arg";
+import { tapes, ARG_TIMER_MS, normalizeArgPassword, filmUrlEnv, isTapeOpen, parseArgPhase } from "../../src/data/arg";
 
 interface SolveRecord {
   solvedAt: number;
@@ -28,7 +28,8 @@ function sameText(a: string, b: string) {
 
 export default async (req: Request, context: { params: Record<string, string> }) => {
   const tape = tapes.find((t) => t.slug === context.params.slug);
-  if (!tape) return json({ error: "not_found" }, 404);
+  // Tapes for phases you haven't reached yet don't exist as far as visitors can tell.
+  if (!tape || !isTapeOpen(tape.number, parseArgPhase(process.env.ARG_PHASE))) return json({ error: "not_found" }, 404);
 
   const secret = process.env[tape.passwordEnv];
   if (!secret) return json({ error: "not_configured" }, 503);
@@ -43,8 +44,8 @@ export default async (req: Request, context: { params: Record<string, string> })
             password,
             solvedAt: record.solvedAt,
             endsAt: record.solvedAt + ARG_TIMER_MS,
-            // Only revealed once solved, so the film can't be found in the page source.
-            revealEmbedUrl: tape.revealEmbedUrl ?? null,
+            // From a Netlify variable, and only sent once solved — never in the repo or page source.
+            revealEmbedUrl: process.env[filmUrlEnv(tape.number)] || null,
             now: Date.now(),
             ...extra,
           }

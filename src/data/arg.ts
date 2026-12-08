@@ -8,15 +8,26 @@
 // Slugs are the public URLs — they're random so one tape's URL doesn't give
 // away the others.
 //
-// Homepage takeover: set the Netlify environment variable ARG_HOMEPAGE_TAPE to
-// a tape number (1, 2 or 3) and newworldfoolproductions.com/ will send visitors
-// to that tape (see netlify/edge-functions/arg-home.ts). Clear it to turn off.
+// Phases: you move the ARG forward by hand with ONE Netlify environment
+// variable, ARG_PHASE (1, 2 or 3; empty or "off" = ARG not running):
+//   - newworldfoolproductions.com/ redirects to the tape for that phase
+//     (netlify/edge-functions/arg-home.ts)
+//   - files whose `phase` is <= ARG_PHASE are unlocked (netlify/functions/files.mts)
+// Solving a password ONLY starts that tape's 24h countdown (and plays the film
+// on tape 3); it never unlocks files or changes the phase.
 //
-// ⚠ Only the page template may read this file's presentational fields. The
-// browser script must NOT import it — `revealEmbedUrl` has to stay server-side.
+// Early-leak protection: tape pages (and their password checks) for phases you
+// haven't reached yet return 404, so tape 2/3 can't be found or solved early.
+//
+// Video links are NOT stored here (this repo is public) — they're Netlify
+// environment variables, by tape number:
+//   ARG_ARCHIVE_VIDEO_TAPE_<n>  "Exhibit A" video at the bottom of tape n (read at build time)
+//   ARG_FILM_URL_TAPE_<n>       film the TV plays once tape n is solved (sent only after the solve)
 
 export const ARG_NOTIFY_EMAIL = "newworldfoolproductions@gmail.com";
 export const ARG_PASSWORD_LENGTH = 10;
+/** Case number shown on every tape page and used in file names. */
+export const ARG_CASE_NO = "NJ-0506";
 export const ARG_TIMER_MS = 24 * 60 * 60 * 1000;
 
 /** Case-insensitive, ignores surrounding whitespace. Keep in sync with the copy in the page script. */
@@ -25,42 +36,123 @@ export const normalizeArgPassword = (s: string) => s.normalize("NFC").trim().toU
 export interface Tape {
   slug: string;
   number: number;
-  /** Short line shown under the TV. */
-  note: string;
   /** Netlify environment variable holding this tape's password. */
   passwordEnv: string;
-  /** Vimeo/YouTube *embed* URL shown at the bottom of the page. Leave empty to hide. */
-  videoEmbedUrl: string;
-  /**
-   * Optional: once solved, the TV plays this embed instead of showing the
-   * countdown on screen (the countdown moves below the TV). Only ever sent to
-   * the browser by the server after the tape is solved.
-   */
-  revealEmbedUrl?: string;
 }
+
+export const archiveVideoEnv = (tapeNumber: number) => `ARG_ARCHIVE_VIDEO_TAPE_${tapeNumber}`;
+export const filmUrlEnv = (tapeNumber: number) => `ARG_FILM_URL_TAPE_${tapeNumber}`;
 
 export const tapes: Tape[] = [
   {
     slug: "6fbk26",
     number: 1,
-    note: "do not erase",
     passwordEnv: "ARG_PASSWORD_TAPE_1",
-    videoEmbedUrl: "https://player.vimeo.com/video/1190989163?h=2950c25315&byline=0&title=0",
   },
   {
     slug: "gez3vt",
     number: 2,
-    note: "don't watch alone",
     passwordEnv: "ARG_PASSWORD_TAPE_2",
-    videoEmbedUrl: "https://player.vimeo.com/video/1190989163?h=2950c25315&byline=0&title=0",
   },
   {
     slug: "u8zryg",
     number: 3,
-    note: "the last one",
     passwordEnv: "ARG_PASSWORD_TAPE_3",
-    videoEmbedUrl: "https://player.vimeo.com/video/1190989163?h=2950c25315&byline=0&title=0",
-    // PLACEHOLDER — swap in the film's embed URL.
-    revealEmbedUrl: "https://player.vimeo.com/video/1190989163?h=2950c25315&byline=0&title=0",
   },
 ];
+
+// ── Recovered files (bottom of every tape page) ─────────────
+//
+// File CONTENTS never go in this repo (it's public). Put the real files in the
+// git-ignored `arg-files/` folder at the `file` paths below, then run
+// `npm run arg:upload` to push them to Netlify Blobs. The server only hands a
+// file out once ARG_PHASE has reached the file's `phase`; until then visitors
+// see a redacted placeholder (no name, no content).
+//
+// Note: the display `name`s below ARE visible to anyone reading the repo.
+
+export type ArgFileItem =
+  | {
+      kind: "file";
+      /** Shown on the page once unlocked (no extension — the type shows as a DOC/IMG/AUD tag). */
+      name: string;
+      /** Path inside arg-files/ — also its storage key and URL (/api/files/<file>). */
+      file: string;
+      /** Phase that unlocks it. Omit = available from the start (phase 1). */
+      phase?: number;
+      /**
+       * Files only used inside this document (e.g. a subject photo), paths in
+       * arg-files/. Never listed on the page; served only once this file is unlocked.
+       */
+      attachments?: string[];
+    }
+  | {
+      kind: "folder";
+      name: string;
+      phase?: number;
+      children: ArgFileItem[];
+    };
+
+const evidenceImages = [1, 2, 3, 4, 5].map((n) => ({
+  kind: "file" as const,
+  name: `NJ-0506-979-${String(n).padStart(2, "0")}`,
+  file: `NJ-0506-979-Evidence/${n}.png`,
+}));
+
+/** An audio recording in its own folder, e.g. arg-files/NJ-0506-723-Transmission/NJ-0506-723-Transmission.wav */
+const transmission = (id: string, phase: number): ArgFileItem => ({
+  kind: "folder",
+  name: `NJ-0506-${id}-TRANSMISSION`,
+  phase,
+  children: [
+    {
+      kind: "file",
+      name: `NJ-0506-${id}-TRANSMISSION`,
+      file: `NJ-0506-${id}-Transmission/NJ-0506-${id}-Transmission.wav`,
+    },
+  ],
+});
+
+export const argFiles: ArgFileItem[] = [
+  // Phase 1 — available from the start
+  { kind: "file", name: "NJ-0506-322", file: "NJ-0506-322.txt", attachments: ["attachments/NJ-0506-322-a.jpg"] },
+  { kind: "file", name: "NJ-0506-979", file: "NJ-0506-979.txt" },
+  { kind: "folder", name: "NJ-0506-979-EVIDENCE", children: evidenceImages },
+  // Phase 2
+  { kind: "file", name: "NJ-0506-529", file: "NJ-0506-529.txt", phase: 2, attachments: ["attachments/NJ-0506-529-a.jpg"] },
+  { kind: "file", name: "NJ-0506-573", file: "NJ-0506-573.txt", phase: 2 },
+  transmission("723", 2),
+  // Phase 3
+  { kind: "file", name: "NJ-0506-959", file: "NJ-0506-959.txt", phase: 3, attachments: ["attachments/NJ-0506-959-a.webp"] },
+  { kind: "file", name: "NJ-0506-109", file: "NJ-0506-109.txt", phase: 3 },
+  transmission("109", 3),
+];
+
+/**
+ * Every servable file (not folders) with the phase that ultimately gates it —
+ * including attachments, which share their document's phase.
+ */
+export function flattenArgFiles(items: ArgFileItem[] = argFiles, inheritedPhase = 1) {
+  const out: { name: string; file: string; phase: number }[] = [];
+  for (const item of items) {
+    const phase = Math.max(item.phase ?? 1, inheritedPhase);
+    if (item.kind === "folder") {
+      out.push(...flattenArgFiles(item.children, phase));
+      continue;
+    }
+    out.push({ name: item.name, file: item.file, phase });
+    for (const attachment of item.attachments ?? []) {
+      out.push({ name: attachment.split("/").pop()!.replace(/\.[^.]+$/, ""), file: attachment, phase });
+    }
+  }
+  return out;
+}
+
+/** Tape n is reachable once ARG_PHASE >= n. Tape 1 is always reachable (it's the launch page). */
+export const isTapeOpen = (tapeNumber: number, phase: number) => tapeNumber <= Math.max(1, phase);
+
+/** Reads ARG_PHASE ("1", "2", "3"; empty/"off" = 0 = not running). */
+export function parseArgPhase(value: string | undefined): number {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}

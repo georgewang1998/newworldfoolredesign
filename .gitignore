@@ -28,3 +28,6 @@ pnpm-debug.log*
 
 # Private notes (contain secrets) — never commit
 *.local.md
+
+# ARG file contents (uploaded to Netlify Blobs, never committed — repo is public)
+arg-files/

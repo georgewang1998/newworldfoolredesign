@@ -12,7 +12,8 @@
     "astro": "astro",
     "images": "node scripts/optimize-images.mjs",
     "dev:netlify": "npx -y netlify-cli dev",
-    "arg:reset-local": "rm -rf .netlify/blobs-serve"
+    "arg:reset-local": "rm -rf .netlify/blobs-serve",
+    "arg:upload": "node scripts/arg-upload.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "^10.7.13",

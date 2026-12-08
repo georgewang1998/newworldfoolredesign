@@ -43,13 +43,32 @@ Three password pages at `/footage/<slug>` (slugs in `src/data/arg.ts`). Each tak
   - Set in Netlify → Site configuration → Environment variables (mark as secret). Locally, put them in `.env` (gitignored).
 - The first correct guess is stored in Netlify Blobs (store `arg-solves`). From then on **every** visitor sees the password in green and the same 24-hour countdown.
 - The browser that solves it first emails newworldfoolproductions@gmail.com via FormSubmit.
-- A tape with `revealEmbedUrl` set (tape 3) plays that film on the TV once solved. The URL is only sent to the browser after the solve, so it can't be found in the page source.
+- **Videos are Netlify environment variables, not code** (the repo is public): `ARG_FILM_URL_TAPE_<n>` is the film a tape plays once solved (sent to the browser only after the solve), and `ARG_ARCHIVE_VIDEO_TAPE_<n>` is the "Exhibit A" video at the bottom of tape n (read at build time).
+- **Tapes for phases not yet reached return 404**, page and password check alike (`netlify/edge-functions/arg-home.ts` and `netlify/functions/footage.mts`), so tape 2 and 3 can't be found or solved early.
 - To reset a tape (e.g. after testing), delete its key from the `arg-solves` store in Netlify → Blobs, or run `npx netlify blobs:delete arg-solves <slug>`. Locally: `npm run arg:reset-local`.
 
-### Homepage takeover
+### Recovered files
 
-Set the Netlify environment variable **`ARG_HOMEPAGE_TAPE`** to `1`, `2` or `3` and redeploy (Deploys → Trigger deploy). From then on newworldfoolproductions.com/ sends visitors straight to that tape. Empty it and redeploy to turn it off.
+The bottom of every tape page lists the ARG's files. Which files exist, their display names, and which phase unlocks each one are set in `argFiles` in `src/data/arg.ts`.
 
-- Handled by `netlify/edge-functions/arg-home.ts`. Only `/` is affected; every other page works normally.
+- **Contents are never committed** (this repo is public). Put the real files in the git-ignored `arg-files/` folder, named to match each entry's `file`, then run `npm run arg:upload` to push them to Netlify Blobs (store `arg-files`). Re-run after any edit; no redeploy needed. One-time setup: `npx netlify login`, then `npx netlify link`.
+- `netlify/functions/files.mts` serves them at `/api/files/<file>`, only once `ARG_PHASE` has reached the file's `phase`. Until then the page shows a redacted placeholder, and the server never sends the locked file's name or contents. Solving a password does **not** unlock files.
+- Text (`.txt`, `.md`) opens in an on-page viewer that renders it as an internal (eyes-only) Agency document. An optional header at the top of the file sets the classification marking, agency, document number, memo fields, a red stamp (e.g. EYES ONLY), and an internal handling line; `████` or `[REDACTED]` become black bars; lines starting with `> ` become handwritten margin notes. See `arg-files/_TEMPLATE.txt` (local only). Images open on an evidence card with previous/next. Audio (`.wav`, `.mp3`, `.m4a`) plays inline; keep puzzle audio as WAV so compression doesn't damage it. Images and audio have download buttons (`/api/files/<file>?download` sends the whole file under its display name). Anything else (`.pdf`) opens in a new tab.
+- Locally (`npm run dev:netlify`), files not yet uploaded are read straight from `arg-files/`.
+
+### Phases (homepage takeover + file unlocks)
+
+You move the ARG forward by hand with one Netlify environment variable, **`ARG_PHASE`**:
+
+| `ARG_PHASE` | newworldfoolproductions.com/ goes to | Files unlocked |
+|---|---|---|
+| *(empty)* | the normal homepage | phase 1 files (tape pages are still reachable directly) |
+| `1` | tape 1 | phase 1 |
+| `2` | tape 2 | phases 1–2 |
+| `3` | tape 3 | phases 1–3 |
+
+Change it in Netlify → Environment variables, then **Deploys → Trigger deploy** (variables only apply after a deploy). Solving a tape's password only starts that tape's 24-hour countdown (and plays the film on tape 3).
+
+- Redirect handled by `netlify/edge-functions/arg-home.ts`. Only `/` is affected; every other page works normally.
 - Each tape's **Go to homepage** button links to `/?home`, which sets a cookie so that visitor can browse the normal site for the rest of their browser session.
-- Locally: set it in `.env` and restart `npm run dev:netlify`.
+- Locally: set `ARG_PHASE` in `.env` and restart `npm run dev:netlify`.

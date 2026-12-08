@@ -1,6 +1,6 @@
 ---
 import Layout from "../../layouts/Layout.astro";
-import { tapes, ARG_NOTIFY_EMAIL, ARG_PASSWORD_LENGTH, type Tape } from "../../data/arg";
+import { tapes, ARG_NOTIFY_EMAIL, ARG_PASSWORD_LENGTH, ARG_CASE_NO, archiveVideoEnv, type Tape } from "../../data/arg";
 
 export function getStaticPaths() {
   return tapes.map((tape) => ({ params: { slug: tape.slug }, props: { tape } }));
@@ -12,7 +12,12 @@ interface Props {
 
 const { tape } = Astro.props;
 const tapeNo = String(tape.number).padStart(2, "0");
-const caseNo = `77-${tape.slug.toUpperCase()}`;
+const caseNo = ARG_CASE_NO;
+// The last tape has no countdown after it is solved — there is no next phase.
+const isFinal = tape.number === tapes.length;
+// "Exhibit A" video link comes from a Netlify variable at build time, so it's never in the public repo.
+const archiveEnv = archiveVideoEnv(tape.number);
+const archiveVideoUrl = process.env[archiveEnv] || "";
 const marking = "TOP SECRET // ORCON // NOFORN";
 ---
 
@@ -24,7 +29,7 @@ const marking = "TOP SECRET // ORCON // NOFORN";
   noindex
 >
   <Fragment slot="head">
-    <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&family=Nothing+You+Could+Do&display=swap" rel="stylesheet" />
   </Fragment>
 
   <div
@@ -32,6 +37,7 @@ const marking = "TOP SECRET // ORCON // NOFORN";
     id="room"
     data-state="boot"
     data-slug={tape.slug}
+    data-case={caseNo}
     data-tape={tapeNo}
     data-email={ARG_NOTIFY_EMAIL}
     data-length={ARG_PASSWORD_LENGTH}
@@ -96,19 +102,22 @@ const marking = "TOP SECRET // ORCON // NOFORN";
       <div class="solved" id="solved" hidden>
         <p class="accepted">Authorization accepted</p>
         <div class="code" id="solved-code" aria-label="Code"></div>
-        <div class="clock" id="clock" role="timer" aria-live="off">24:00:00</div>
-        <p class="clock-label">Remaining</p>
+        {!isFinal && (
+          <>
+            <div class="clock" id="clock" role="timer" aria-live="off">24:00:00</div>
+            <p class="clock-label">Remaining</p>
+          </>
+        )}
       </div>
 
-      <p class="note">Handler note: “{tape.note}”</p>
     </main>
 
-    {tape.videoEmbedUrl && (
+    {archiveVideoUrl && (
       <section class="archive">
         <span class="archive-label">Exhibit A — Tape {tapeNo}</span>
         <div class="archive-frame">
           <iframe
-            src={tape.videoEmbedUrl}
+            src={archiveVideoUrl}
             title={`Tape ${tape.number} exhibit`}
             allow="autoplay; fullscreen; picture-in-picture"
             allowfullscreen
@@ -117,6 +126,31 @@ const marking = "TOP SECRET // ORCON // NOFORN";
         </div>
       </section>
     )}
+
+    <!-- Recovered files: list comes from /api/files; locked entries arrive redacted -->
+    <section class="files" aria-labelledby="files-title">
+      <header class="files-head">
+        <h2 class="files-title" id="files-title">Recovered files</h2>
+        <span class="files-count" id="files-count"></span>
+      </header>
+      <ul class="files-list" id="files-list" role="list">
+        <li class="files-msg">Retrieving index…</li>
+      </ul>
+    </section>
+
+    <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>
+      <div class="viewer-backdrop" data-close></div>
+      <div class="viewer-doc">
+        <header class="viewer-head">
+          <span class="viewer-title" id="viewer-title"></span>
+          <div class="viewer-actions">
+            <a class="viewer-btn" id="viewer-download" download>Download</a>
+            <button class="viewer-btn" type="button" id="viewer-close" data-close>Close</button>
+          </div>
+        </header>
+        <div class="viewer-body" id="viewer-body"></div>
+      </div>
+    </div>
   </div>
 </Layout>
 
@@ -151,7 +185,7 @@ const marking = "TOP SECRET // ORCON // NOFORN";
   const fileStatus = $("file-status");
   const solvedPanel = $("solved");
   const solvedCode = $("solved-code");
-  const clock = $("clock");
+  const clock = document.getElementById("clock"); // absent on the final tape
   const film = $("film");
   const filmFrame = $("film-frame");
   const stamp = $("stamp");
@@ -305,6 +339,7 @@ const marking = "TOP SECRET // ORCON // NOFORN";
   let revealed = false;
 
   function startClock(state: State) {
+    if (!clock) return;
     // Server time, so every visitor sees the same countdown regardless of their clock.
     const offset = state.now - Date.now();
     const endsAt = state.endsAt ?? 0;
@@ -365,7 +400,7 @@ const marking = "TOP SECRET // ORCON // NOFORN";
         page: location.href,
         password_entered: state.password ?? "",
         solved_at: new Date(state.solvedAt ?? Date.now()).toString(),
-        timer_ends: new Date(state.endsAt ?? 0).toString(),
+        ...(clock ? { timer_ends: new Date(state.endsAt ?? 0).toString() } : {}),
       });
     }
   }
@@ -468,6 +503,378 @@ const marking = "TOP SECRET // ORCON // NOFORN";
   setStatic(0.6);
   render("");
   wait(reduceMotion ? 0 : 1100).then(refresh);
+
+  // ── Recovered files ────────────────────────────────────
+  interface FileEntry {
+    kind: "file" | "folder";
+    locked: boolean;
+    phase?: number;
+    name?: string;
+    file?: string;
+    ext?: string | null;
+    children?: FileEntry[];
+  }
+
+  const filesList = $("files-list");
+  const filesCount = $("files-count");
+  const viewer = $("viewer");
+  const viewerTitle = $("viewer-title");
+  const viewerBody = $("viewer-body");
+  const viewerDownload = $<HTMLAnchorElement>("viewer-download");
+  const viewerClose = $<HTMLButtonElement>("viewer-close");
+  const TEXT = new Set(["txt", "md"]);
+  const AUDIO = new Set(["mp3", "m4a", "wav", "ogg"]);
+  const IMAGE = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
+  type GalleryItem = { name: string; file: string };
+  let viewerReturnFocus: HTMLElement | null = null;
+
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+
+  const tagFor = (entry: FileEntry) =>
+    entry.kind === "folder" ? "DIR"
+      : AUDIO.has(entry.ext ?? "") ? "AUD"
+      : IMAGE.has(entry.ext ?? "") ? "IMG"
+      : "DOC";
+
+  const fileUrl = (file: string) => `/api/files/${encodeURIComponent(file)}`;
+  const downloadUrl = (file: string) => `${fileUrl(file)}?download`;
+
+  /** A clearly-labelled download button (images + audio). */
+  function downloadButton(name: string, file: string, label: string) {
+    const a = el("a", "f-dl");
+    a.href = downloadUrl(file);
+    a.download = ""; // use the server's filename, which includes the real extension
+    a.setAttribute("aria-label", `Download ${name}`);
+    a.append(el("span", "f-dl-icon", "↓"), label);
+    return a;
+  }
+
+  function renderEntry(entry: FileEntry, index: number, gallery: GalleryItem[] = []): HTMLLIElement {
+    const li = el("li", "f-item");
+
+    if (entry.locked) {
+      li.classList.add("is-locked");
+      const row = el("div", "f-row");
+      row.append(el("span", "f-tag", "LOCK"));
+      const redacted = el("span", "f-name");
+      redacted.append(el("span", "f-redact", "█".repeat(10 + ((index * 7) % 9))));
+      row.append(redacted);
+      row.append(el("span", "f-meta", `Restricted — level ${String(entry.phase ?? 1).padStart(2, "0")}`));
+      li.append(row);
+      return li;
+    }
+
+    if (entry.kind === "folder") {
+      const details = el("details", "f-folder");
+      const summary = el("summary", "f-row");
+      summary.append(el("span", "f-tag", "DIR"), el("span", "f-name", `${entry.name}/`));
+      const count = `${entry.children?.length ?? 0} item${entry.children?.length === 1 ? "" : "s"}`;
+      summary.append(el("span", "f-meta", count));
+      const inner = el("ul", "files-list f-children");
+      inner.setAttribute("role", "list");
+      const images = (entry.children ?? [])
+        .filter((c) => !c.locked && c.kind === "file" && IMAGE.has(c.ext ?? ""))
+        .map((c) => ({ name: c.name!, file: c.file! }));
+      (entry.children ?? []).forEach((child, i) => inner.append(renderEntry(child, index + i + 1, images)));
+      details.append(summary, inner);
+      li.append(details);
+      return li;
+    }
+
+    const file = entry.file!;
+    const tag = tagFor(entry);
+
+    if (AUDIO.has(entry.ext ?? "")) {
+      const row = el("div", "f-row");
+      row.append(el("span", "f-tag", tag), el("span", "f-name", entry.name));
+      const audio = el("audio", "f-audio");
+      audio.controls = true;
+      audio.preload = "none";
+      audio.src = fileUrl(file);
+      const actions = el("div", "f-actions");
+      actions.append(downloadButton(entry.name!, file, "Download audio"));
+      li.append(row, audio, actions);
+      return li;
+    }
+
+    const isImage = IMAGE.has(entry.ext ?? "");
+    const open = el("button", "f-row f-open");
+    open.type = "button";
+    open.append(el("span", "f-tag", tag), el("span", "f-name", entry.name));
+    open.addEventListener("click", () => {
+      if (TEXT.has(entry.ext ?? "")) openViewer(entry.name!, file, open);
+      else if (IMAGE.has(entry.ext ?? "")) openEvidence(gallery.length ? gallery : [{ name: entry.name!, file }], file, open);
+      else window.open(fileUrl(file), "_blank", "noopener");
+    });
+    if (isImage) {
+      const line = el("div", "f-line");
+      line.append(open, downloadButton(entry.name!, file, "Download"));
+      li.append(line);
+    } else {
+      li.append(open);
+    }
+    return li;
+  }
+
+  function countEntries(entries: FileEntry[]): { total: number; locked: number } {
+    let total = 0;
+    let locked = 0;
+    for (const e of entries) {
+      if (e.kind === "folder" && !e.locked) {
+        const inner = countEntries(e.children ?? []);
+        total += inner.total;
+        locked += inner.locked;
+      } else {
+        total++;
+        if (e.locked) locked++;
+      }
+    }
+    return { total, locked };
+  }
+
+  async function loadFiles() {
+    try {
+      const res = await fetch("/api/files", { cache: "no-store" });
+      const data = (await res.json()) as { items: FileEntry[] };
+      filesList.replaceChildren(...data.items.map((entry, i) => renderEntry(entry, i)));
+      const { total, locked } = countEntries(data.items);
+      filesCount.textContent = `${total} item${total === 1 ? "" : "s"}${locked ? ` · ${locked} restricted` : ""}`;
+    } catch {
+      filesList.replaceChildren(el("li", "files-msg", "Index unavailable"));
+      filesCount.textContent = "";
+    }
+  }
+
+  let gallery: GalleryItem[] = [];
+  let galleryIndex = 0;
+
+  function showViewer(name: string, file: string, trigger: HTMLElement) {
+    viewerReturnFocus = trigger;
+    viewerTitle.textContent = name;
+    viewerDownload.href = downloadUrl(file);
+    viewerDownload.download = "";
+    if (viewer.hidden) {
+      viewer.hidden = false;
+      document.body.style.overflow = "hidden";
+      viewerClose.focus();
+    }
+  }
+
+  // Evidence photographs: printed on a card with a typed case label.
+  function openEvidence(items: GalleryItem[], file: string, trigger: HTMLElement) {
+    gallery = items;
+    galleryIndex = Math.max(0, items.findIndex((g) => g.file === file));
+    showEvidence(trigger);
+  }
+
+  function showEvidence(trigger: HTMLElement) {
+    const item = gallery[galleryIndex];
+    showViewer(item.name, item.file, trigger);
+    const card = el("figure", "evidence");
+    const img = el("img", "evidence-img");
+    img.src = fileUrl(item.file);
+    img.alt = `Evidence photograph ${item.name}`;
+    const label = el("figcaption", "evidence-label");
+    label.append(
+      el("span", undefined, `Case no. ${room.dataset.case ?? ""}`),
+      el("span", undefined, item.name.replace(/\.[a-z]+$/i, "")),
+      el("span", undefined, `Item ${galleryIndex + 1} of ${gallery.length}`),
+    );
+    card.append(img, label);
+    const save = el("div", "evidence-save");
+    save.append(downloadButton(item.name, item.file, "Download evidence photo"));
+    card.append(save);
+    if (gallery.length > 1) {
+      const nav = el("div", "evidence-nav");
+      const prev = el("button", "viewer-btn", "← Previous");
+      const next = el("button", "viewer-btn", "Next →");
+      prev.type = next.type = "button";
+      prev.addEventListener("click", () => stepEvidence(-1));
+      next.addEventListener("click", () => stepEvidence(1));
+      nav.append(prev, next);
+      card.append(nav);
+    }
+    viewerBody.replaceChildren(card);
+    viewerBody.scrollTop = 0;
+  }
+
+  function stepEvidence(delta: number) {
+    if (!gallery.length) return;
+    galleryIndex = (galleryIndex + delta + gallery.length) % gallery.length;
+    showEvidence(viewerReturnFocus ?? viewerClose);
+  }
+
+  async function openViewer(name: string, file: string, trigger: HTMLElement) {
+    gallery = [];
+    showViewer(name, file, trigger);
+    viewerBody.textContent = "Retrieving…";
+    try {
+      const res = await fetch(fileUrl(file), { cache: "no-store" });
+      if (res.ok) viewerBody.replaceChildren(renderDocument(await res.text(), name));
+      else viewerBody.textContent = "File unavailable.";
+    } catch {
+      viewerBody.textContent = "File unavailable.";
+    }
+    viewerBody.scrollTop = 0;
+  }
+
+  // ── Agency-document rendering ────────────────────
+  // A .txt can start with an optional header between --- lines:
+  //
+  //   ---
+  //   classification: TOP SECRET
+  //   agency: CENTRAL INTELLIGENCE AGENCY
+  //   document: CIA-RDP77-00417R000300
+  //   title: MEMORANDUM FOR THE RECORD
+  //   to: Director, Office of ████████
+  //   from: Field Office 7
+  //   subject: Recovered material, Case 77-0417
+  //   date: 14 March 1977
+  //   stamp: EYES ONLY
+  //   ---
+  //
+  // Any other "label: value" line becomes a field too (e.g. "born: 28 September 1981").
+  // Everything after the header is the body. Blank lines separate paragraphs, ████ or
+  // [REDACTED] become black bars, and lines starting with "> " are handwritten
+  // margin notes. A file without a header still renders as a plain report page.
+
+  function parseDocument(raw: string) {
+    const text = raw.replace(/\r\n?/g, "\n");
+    const header = /^---\n([\s\S]*?)\n---[ \t]*\n?/.exec(text);
+    const meta: Record<string, string> = {};
+    if (header) {
+      for (const line of header[1].split("\n")) {
+        const i = line.indexOf(":");
+        if (i > 0) meta[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+      }
+    }
+    return { meta, body: (header ? text.slice(header[0].length) : text).replace(/^\n+|\s+$/g, "") };
+  }
+
+  /** Appends text, turning ████ runs and [REDACTED] into redaction bars. */
+  function appendRich(parent: HTMLElement, text: string) {
+    for (const part of text.split(/(█+|\[REDACTED\])/g)) {
+      if (!part) continue;
+      if (part === "[REDACTED]" || part.startsWith("█")) {
+        const bar = el("span", "doc-redact", part === "[REDACTED]" ? "█".repeat(9) : part);
+        bar.setAttribute("aria-label", "redacted");
+        parent.append(bar);
+      } else {
+        parent.append(part);
+      }
+    }
+  }
+
+  function renderDocument(raw: string, fallbackTitle: string): HTMLElement {
+    const { meta, body } = parseDocument(raw);
+    const classification = meta.classification || "TOP SECRET";
+    const page = el("article", "doc");
+
+    const top = el("div", "doc-class");
+    appendRich(top, classification);
+    page.append(top);
+
+    if (meta.agency || meta.document) {
+      const head = el("div", "doc-head");
+      const agency = el("div", "doc-agency");
+      appendRich(agency, meta.agency || "");
+      const docNo = el("div", "doc-no");
+      appendRich(docNo, meta.document || "");
+      head.append(agency, docNo);
+      page.append(head);
+    }
+
+    const title = el("h3", "doc-title");
+    appendRich(title, meta.title || (Object.keys(meta).length ? "MEMORANDUM FOR THE RECORD" : fallbackTitle.replace(/\.[a-z0-9]+$/i, "").replace(/_/g, " ")));
+    page.append(title);
+
+    // Every header line that isn't one of the layout keys becomes a labelled field,
+    // in the order written ("to" is shown as MEMORANDUM FOR, like a real memo).
+    const LAYOUT_KEYS = new Set(["classification", "agency", "document", "title", "stamp", "released", "photo", "photo-focus"]);
+    const fields = Object.keys(meta).filter((k) => !LAYOUT_KEYS.has(k) && meta[k]);
+    // "photo:" = a subject photo clipped beside the fields (a path in arg-files/, served
+    // only once this document is unlocked).
+    const photo = meta.photo ? el("figure", "doc-photo") : null;
+    if (photo) {
+      const img = el("img");
+      img.src = fileUrl(meta.photo);
+      img.alt = "Subject photograph";
+      // "photo-focus: 25% 40%" aims the portrait crop (horizontal, vertical).
+      if (meta["photo-focus"]) img.style.objectPosition = meta["photo-focus"];
+      photo.append(el("span", "doc-clip"), img);
+    }
+    if (fields.length || photo) {
+      const list = el("dl", "doc-fields");
+      for (const key of fields) {
+        const dd = el("dd");
+        appendRich(dd, meta[key]);
+        list.append(el("dt", undefined, key === "to" ? "MEMORANDUM FOR:" : `${key.toUpperCase()}:`), dd);
+      }
+      const id = el("div", "doc-id");
+      id.append(list);
+      if (photo) id.append(photo);
+      page.append(id, el("hr", "doc-rule"));
+    }
+
+    const bodyEl = el("div", "doc-body");
+    for (const block of body.split(/\n{2,}/)) {
+      const lines = block.split("\n");
+      if (lines.every((l) => l.startsWith("> "))) {
+        const note = el("p", "doc-note");
+        appendRich(note, lines.map((l) => l.slice(2)).join("\n"));
+        bodyEl.append(note);
+      } else {
+        // Reflow typed line breaks so the page wraps naturally — but keep a break
+        // when the next line is indented or starts a list item ("-", "•", "2.").
+        const reflowed = block.replace(/\n(?![ \t]|[-•*] |\d+[.)] )/g, " ");
+        const para = el("p");
+        appendRich(para, reflowed);
+        bodyEl.append(para);
+      }
+    }
+    page.append(bodyEl);
+
+    if (meta.stamp) {
+      const stamp = el("div", "doc-stamp");
+      appendRich(stamp, meta.stamp);
+      page.append(stamp);
+    }
+
+    const bottom = el("div", "doc-class doc-class--bottom");
+    appendRich(bottom, classification);
+    page.append(bottom);
+
+    // Internal handling line — these files were never meant to leave the Agency.
+    {
+      const release = el("div", "doc-release");
+      appendRich(release, `Authorized Agency personnel only — do not copy or distribute${meta.document ? ` : ${meta.document}` : ""}`);
+      page.append(release);
+    }
+    return page;
+  }
+
+  function closeViewer() {
+    viewer.hidden = true;
+    document.body.style.overflow = "";
+    viewerReturnFocus?.focus();
+  }
+
+  viewer.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).closest("[data-close]")) closeViewer();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (viewer.hidden) return;
+    if (e.key === "Escape") closeViewer();
+    else if (gallery.length > 1 && e.key === "ArrowLeft") stepEvidence(-1);
+    else if (gallery.length > 1 && e.key === "ArrowRight") stepEvidence(1);
+  });
+
+  loadFiles();
 
   const pending = readPendingNotify();
   if (pending) sendNotify(pending);
@@ -670,7 +1077,6 @@ const marking = "TOP SECRET // ORCON // NOFORN";
   .hero > .lock,
   .hero > .solved,
   .hero > .monitor { animation-delay: 0.6s !important; }
-  .hero > .note { animation-delay: 0.9s !important; }
 
   @keyframes print {
     from { opacity: 0; }
@@ -880,12 +1286,6 @@ const marking = "TOP SECRET // ORCON // NOFORN";
     display: block;
   }
 
-  .note {
-    font-family: "Courier Prime", "Courier New", monospace;
-    font-size: 0.9rem;
-    letter-spacing: 0.04em;
-    color: var(--faint);
-  }
 
   /* ── Signal faults ── */
   .is-glitch .hero {
@@ -928,6 +1328,656 @@ const marking = "TOP SECRET // ORCON // NOFORN";
     border: 0;
     display: block;
     filter: grayscale(0.6) contrast(1.1);
+  }
+
+  /* ── Recovered files ──
+     Rows are built by the script, so their selectors need :global() to get styled. */
+  .files {
+    position: relative;
+    z-index: 5;
+    width: min(100% - 3rem, 60rem);
+    margin: 0 auto;
+    padding-bottom: 8rem;
+  }
+
+  .files-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+    padding-bottom: 0.9rem;
+    border-bottom: 1px solid rgba(217, 214, 204, 0.25);
+  }
+
+  .files-title,
+  .files-count {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.75rem;
+    font-weight: 400;
+    letter-spacing: 0.3em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  .files-title {
+    color: var(--bone);
+  }
+
+  .files-count {
+    letter-spacing: 0.15em;
+  }
+
+  .files :global(.files-list) {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .files :global(.files-msg) {
+    padding: 1.2rem 0;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.8rem;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  .files :global(.f-item) {
+    border-bottom: 1px solid rgba(217, 214, 204, 0.08);
+  }
+
+  .files :global(.f-row) {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 4.25rem 1fr auto;
+    align-items: center;
+    gap: 1rem;
+    padding: 1rem 0.25rem;
+    font-family: "Courier Prime", "Courier New", monospace;
+    font-size: 0.95rem;
+    text-align: left;
+    color: var(--bone);
+    background: none;
+    border: 0;
+    list-style: none;
+  }
+
+  .files :global(summary.f-row::-webkit-details-marker) {
+    display: none;
+  }
+
+  .files :global(.f-open),
+  .files :global(summary.f-row) {
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .files :global(.f-open:hover),
+  .files :global(.f-open:focus-visible),
+  .files :global(summary.f-row:hover),
+  .files :global(summary.f-row:focus-visible) {
+    background: rgba(217, 214, 204, 0.06);
+    outline: none;
+  }
+
+  .files :global(.f-tag) {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.15em;
+    color: var(--dim);
+    border: 1px solid var(--faint);
+    padding: 0.2rem 0;
+    text-align: center;
+  }
+
+  .files :global(.f-name) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .files :global(.f-meta) {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--dim);
+    white-space: nowrap;
+  }
+
+  .files :global(.f-new) {
+    color: var(--green);
+  }
+
+  .files :global(.f-folder[open] > summary .f-tag) {
+    color: var(--bone);
+    border-color: var(--dim);
+  }
+
+  .files :global(.f-children) {
+    margin-left: 1.25rem;
+    padding-left: 1rem;
+    border-left: 1px dashed var(--faint);
+  }
+
+  .files :global(.f-children .f-item:last-child) {
+    border-bottom: 0;
+  }
+
+  .files :global(.is-locked .f-row) {
+    color: var(--dim);
+  }
+
+  .files :global(.is-locked .f-tag) {
+    color: var(--red);
+    border-color: rgba(196, 39, 26, 0.4);
+  }
+
+  .files :global(.is-locked .f-meta) {
+    color: rgba(196, 39, 26, 0.85);
+  }
+
+  .files :global(.f-redact) {
+    color: transparent;
+    background: rgba(217, 214, 204, 0.55);
+    user-select: none;
+  }
+
+  .is-glitch .files :global(.f-redact) {
+    background: var(--red);
+  }
+
+  .files :global(.f-audio) {
+    display: block;
+    width: calc(100% - 5.5rem);
+    margin: 0 0 1rem 5.5rem;
+    height: 2.25rem;
+    color-scheme: dark;
+    filter: grayscale(1) contrast(1.1);
+  }
+
+  .files :global(.f-line) {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .files :global(.f-line .f-open) {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .files :global(.f-actions) {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 0.25rem 1rem;
+  }
+
+  .files :global(.f-dl),
+  .viewer-body :global(.f-dl) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+    padding: 0.5rem 0.85rem;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    text-decoration: none;
+    color: var(--bone);
+    border: 1px solid rgba(217, 214, 204, 0.45);
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .files :global(.f-dl:hover),
+  .files :global(.f-dl:focus-visible) {
+    background: var(--bone);
+    color: #000;
+    outline: none;
+  }
+
+  .files :global(.f-dl-icon),
+  .viewer-body :global(.f-dl-icon) {
+    font-size: 0.85rem;
+    letter-spacing: 0;
+  }
+
+  /* On the paper evidence card the button is dark ink */
+  .viewer-body :global(.evidence-save) {
+    display: flex;
+    justify-content: center;
+    padding: 0.9rem 0 0.4rem;
+  }
+
+  .viewer-body :global(.evidence-save .f-dl) {
+    padding: 0.7rem 1.4rem;
+    font-size: 0.72rem;
+    color: #E9E3D1;
+    background: #1E1C17;
+    border-color: #1E1C17;
+  }
+
+  .viewer-body :global(.evidence-save .f-dl:hover),
+  .viewer-body :global(.evidence-save .f-dl:focus-visible) {
+    background: #8E1A12;
+    border-color: #8E1A12;
+    outline: none;
+  }
+
+  /* ── Document viewer ── */
+  .viewer {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+  }
+
+  .viewer-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.88);
+  }
+
+  .viewer-doc {
+    position: relative;
+    width: min(100%, 50rem);
+    max-height: calc(100svh - 2.5rem);
+    display: flex;
+    flex-direction: column;
+    background: #0B0B0A;
+    border: 1px solid rgba(217, 214, 204, 0.2);
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.9);
+    animation: print 0.35s steps(3) both;
+  }
+
+  .viewer-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.8rem 1.1rem;
+    border-bottom: 1px solid rgba(217, 214, 204, 0.15);
+  }
+
+  .viewer-title {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.75rem;
+    letter-spacing: 0.12em;
+    color: var(--bone);
+    overflow-wrap: anywhere;
+  }
+
+  .viewer-actions {
+    display: flex;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+
+  .viewer-btn {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    text-decoration: none;
+    color: var(--bone);
+    background: transparent;
+    border: 1px solid rgba(217, 214, 204, 0.4);
+    padding: 0.45rem 0.8rem;
+    cursor: pointer;
+  }
+
+  .viewer-btn:hover,
+  .viewer-btn:focus-visible {
+    background: var(--bone);
+    color: #000;
+    outline: none;
+  }
+
+  .viewer-body {
+    overflow: auto;
+    padding: 2rem 1.5rem 2.5rem;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.8rem;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  /* The page itself: aged, photocopied paper. Built by the script → :global. */
+  .viewer-body :global(.doc) {
+    position: relative;
+    max-width: 42rem;
+    margin: 0 auto;
+    padding: 2.5rem 3.25rem 2rem;
+    font-family: "Courier Prime", "Courier New", monospace;
+    font-size: 0.95rem;
+    line-height: 1.65;
+    letter-spacing: 0;
+    text-transform: none;
+    color: #1E1C17;
+    background:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.3  0 0 0 0 0.27  0 0 0 0 0.2  0 0 0 0.16 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E"),
+      radial-gradient(ellipse at 30% 20%, transparent 40%, rgba(120, 95, 50, 0.12) 100%),
+      linear-gradient(175deg, #E9E3D1, #DDD5BE);
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.3), 0 20px 50px rgba(0, 0, 0, 0.6);
+    transform: rotate(-0.35deg);
+  }
+
+  /* slightly smudged typewriter ink */
+  .viewer-body :global(.doc *) {
+    text-shadow: 0 0 0.6px rgba(30, 28, 23, 0.55);
+  }
+
+  .viewer-body :global(.doc-class) {
+    text-align: center;
+    font-weight: 700;
+    letter-spacing: 0.35em;
+    font-size: 0.85rem;
+    margin-bottom: 1.75rem;
+  }
+
+  .viewer-body :global(.doc-class--bottom) {
+    margin: 2.5rem 0 0;
+  }
+
+  .viewer-body :global(.doc-head) {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1.5rem;
+    padding-bottom: 0.9rem;
+    margin-bottom: 1.5rem;
+    border-bottom: 3px double #1E1C17;
+  }
+
+  .viewer-body :global(.doc-agency) {
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .viewer-body :global(.doc-no) {
+    font-size: 0.8rem;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .viewer-body :global(.doc-title) {
+    font-family: inherit;
+    font-size: 1rem;
+    font-weight: 700;
+    letter-spacing: 0.2em;
+    text-align: center;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    margin: 0 0 1.5rem;
+  }
+
+  .viewer-body :global(.doc-fields) {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.25rem 1.25rem;
+    margin: 0 0 1.25rem;
+  }
+
+  .viewer-body :global(.doc-id) {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1.5rem;
+  }
+
+  .viewer-body :global(.doc-id .doc-fields) {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* Subject photo, paper-clipped to the file */
+  .viewer-body :global(.doc-photo) {
+    position: relative;
+    flex-shrink: 0;
+    width: 8.5rem;
+    margin: -0.5rem 0.25rem 1.25rem 0;
+    padding: 0.4rem;
+    background: #F2EEE3;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 14px rgba(0, 0, 0, 0.18);
+    transform: rotate(2deg);
+  }
+
+  .viewer-body :global(.doc-photo img) {
+    display: block;
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    object-fit: cover;
+    object-position: center 30%;
+    filter: grayscale(1) contrast(1.15) brightness(0.95) sepia(0.15);
+  }
+
+  .viewer-body :global(.doc-photo figcaption) {
+    padding-top: 0.3rem;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    text-align: center;
+    text-transform: uppercase;
+  }
+
+  .viewer-body :global(.doc-clip) {
+    position: absolute;
+    top: -0.9rem;
+    left: 1.1rem;
+    width: 0.75rem;
+    height: 2.4rem;
+    border: 2px solid #8E8C86;
+    border-radius: 0.5rem;
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.3);
+    transform: rotate(-8deg);
+  }
+
+  .viewer-body :global(.doc-fields dt) {
+    font-weight: 700;
+  }
+
+  .viewer-body :global(.doc-fields dd) {
+    margin: 0;
+  }
+
+  .viewer-body :global(.doc-rule) {
+    border: 0;
+    border-top: 1px solid #1E1C17;
+    margin: 0 0 1.5rem;
+  }
+
+  .viewer-body :global(.doc-body p) {
+    margin: 0 0 1.1rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .viewer-body :global(.doc-redact) {
+    color: transparent;
+    background: #0D0C0A;
+    text-shadow: none;
+    padding: 0.05em 0;
+    user-select: none;
+  }
+
+  /* Handwritten margin note */
+  .viewer-body :global(.doc-note) {
+    font-family: "Nothing You Could Do", "Bradley Hand", "Segoe Print", cursive;
+    font-size: 1.05rem;
+    line-height: 1.4;
+    color: #1F3E8C;
+    transform: rotate(-1.5deg);
+    margin: 0.25rem 0 1.25rem 1.5rem !important;
+    white-space: pre-wrap;
+  }
+
+  .viewer-body :global(.doc-note *),
+  .viewer-body :global(.doc-note) {
+    text-shadow: none;
+  }
+
+  .viewer-body :global(.doc-stamp) {
+    position: absolute;
+    bottom: 6.5rem;
+    right: 2.5rem;
+    padding: 0.35rem 0.9rem;
+    border: 3px double rgba(178, 28, 22, 0.8);
+    font-weight: 700;
+    font-size: 1.15rem;
+    letter-spacing: 0.2em;
+    color: rgba(178, 28, 22, 0.78);
+    transform: rotate(-12deg);
+    mix-blend-mode: multiply;
+    pointer-events: none;
+  }
+
+  .viewer-body :global(.doc-stamp),
+  .viewer-body :global(.doc-stamp *) {
+    text-shadow: none;
+  }
+
+  .viewer-body :global(.doc-release) {
+    margin-top: 1.25rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid rgba(30, 28, 23, 0.4);
+    font-size: 0.7rem;
+    text-align: center;
+    letter-spacing: 0.08em;
+    opacity: 0.8;
+  }
+
+  .viewer-body :global(.evidence) {
+    max-width: 42rem;
+    margin: 0 auto;
+    padding: 1rem 1rem 0.75rem;
+    background: linear-gradient(175deg, #E9E3D1, #DDD5BE);
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.3), 0 20px 50px rgba(0, 0, 0, 0.6);
+    transform: rotate(0.4deg);
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .viewer-body :global(.evidence-img) {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: #000;
+    filter: contrast(1.05) grayscale(0.15);
+  }
+
+  .viewer-body :global(.evidence-label) {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    padding: 0.75rem 0.25rem 0.25rem;
+    font-family: "Courier Prime", "Courier New", monospace;
+    font-size: 0.85rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #1E1C17;
+  }
+
+  .viewer-body :global(.evidence-nav) {
+    display: flex;
+    justify-content: space-between;
+    padding: 0.75rem 0.25rem 0.25rem;
+  }
+
+  .viewer-body :global(.evidence-nav .viewer-btn) {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: #1E1C17;
+    background: transparent;
+    border: 1px solid #1E1C17;
+    padding: 0.45rem 0.8rem;
+    cursor: pointer;
+  }
+
+  .viewer-body :global(.evidence-nav .viewer-btn:hover),
+  .viewer-body :global(.evidence-nav .viewer-btn:focus-visible) {
+    background: #1E1C17;
+    color: #E9E3D1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .viewer-doc {
+      animation: none;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .files :global(.f-row) {
+      grid-template-columns: 3.5rem 1fr;
+      gap: 0.4rem 0.8rem;
+    }
+
+    .files :global(.f-meta) {
+      grid-column: 2;
+    }
+
+    .files :global(.f-audio) {
+      width: 100%;
+      margin-left: 0;
+    }
+
+    .files :global(.f-line) {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
+    }
+
+    .files :global(.f-line .f-dl) {
+      align-self: flex-end;
+      margin-bottom: 0.9rem;
+    }
+
+    .viewer-body {
+      padding: 1rem 0.5rem 1.5rem;
+    }
+
+    .viewer-body :global(.doc) {
+      padding: 1.75rem 1.25rem 1.5rem;
+      font-size: 0.82rem;
+    }
+
+    .viewer-body :global(.doc-head) {
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    .viewer-body :global(.doc-id) {
+      flex-direction: column-reverse;
+      gap: 0.25rem;
+    }
+
+    .viewer-body :global(.doc-photo) {
+      width: 7rem;
+      margin: 0.25rem auto 1.25rem;
+    }
+
+    .viewer-body :global(.doc-no) {
+      text-align: left;
+      white-space: normal;
+    }
+
+    /* No room to overlap on a phone: the stamp gets its own spot after the text */
+    .viewer-body :global(.doc-stamp) {
+      position: relative;
+      bottom: auto;
+      right: auto;
+      width: fit-content;
+      margin: 0.5rem 0.5rem 0 auto;
+      font-size: 0.9rem;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
