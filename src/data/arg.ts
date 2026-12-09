@@ -95,8 +95,8 @@ export type ArgFileItem =
 
 const evidenceImages = [1, 2, 3, 4, 5].map((n) => ({
   kind: "file" as const,
-  name: `NJ-0506-979-${String(n).padStart(2, "0")}`,
-  file: `NJ-0506-979-Evidence/${n}.png`,
+  name: `NJ-0477-979-${String(n).padStart(2, "0")}`,
+  file: `NJ-0477-979-Evidence/${n}.png`,
 }));
 
 /** An audio recording in its own folder, e.g. arg-files/NJ-0506-723-Transmission/NJ-0506-723-Transmission.wav */
@@ -115,15 +115,16 @@ const transmission = (id: string, phase: number): ArgFileItem => ({
 
 export const argFiles: ArgFileItem[] = [
   // Phase 1 — available from the start
-  { kind: "file", name: "NJ-0506-322", file: "NJ-0506-322.txt", attachments: ["attachments/NJ-0506-322-a.jpg"] },
-  { kind: "file", name: "NJ-0506-979", file: "NJ-0506-979.txt" },
-  { kind: "folder", name: "NJ-0506-979-EVIDENCE", children: evidenceImages },
+  { kind: "file", name: "NJ-0477-322", file: "NJ-0477-322.txt", attachments: ["attachments/NJ-0477-322-a.jpg"] },
+  { kind: "file", name: "NJ-0477-979", file: "NJ-0477-979.txt" },
+  { kind: "folder", name: "NJ-0477-979-EVIDENCE", children: evidenceImages },
   // Phase 2
-  { kind: "file", name: "NJ-0506-529", file: "NJ-0506-529.txt", phase: 2, attachments: ["attachments/NJ-0506-529-a.jpg"] },
-  { kind: "file", name: "NJ-0506-573", file: "NJ-0506-573.txt", phase: 2 },
+  { kind: "file", name: "NJ-0477-529", file: "NJ-0477-529.txt", phase: 2, attachments: ["attachments/NJ-0477-529-a.jpg"] },
+  { kind: "file", name: "NJ-0477-573", file: "NJ-0477-573.txt", phase: 2 },
+  { kind: "file", name: "NJ-0506-846", file: "NJ-0506-846.txt", phase: 2 },
   transmission("723", 2),
   // Phase 3
-  { kind: "file", name: "NJ-0506-959", file: "NJ-0506-959.txt", phase: 3, attachments: ["attachments/NJ-0506-959-a.webp"] },
+  { kind: "file", name: "NJ-0477-959", file: "NJ-0477-959.txt", phase: 3, attachments: ["attachments/NJ-0477-959-a.webp"] },
   { kind: "file", name: "NJ-0506-109", file: "NJ-0506-109.txt", phase: 3 },
   transmission("109", 3),
 ];
