@@ -29,7 +29,12 @@ function sameText(a: string, b: string) {
 export default async (req: Request, context: { params: Record<string, string> }) => {
   const tape = tapes.find((t) => t.slug === context.params.slug);
   // Tapes for phases you haven't reached yet don't exist as far as visitors can tell.
-  if (!tape || !isTapeOpen(tape.number, parseArgPhase(process.env.ARG_PHASE))) return json({ error: "not_found" }, 404);
+  const phase = parseArgPhase(process.env.ARG_PHASE);
+  if (!tape || !isTapeOpen(tape.number, phase)) return json({ error: "not_found" }, 404);
+
+  // Once the ARG has moved past this tape, point visitors at the current one.
+  const current = tapes.find((t) => t.number === phase);
+  const relocatedTo = current && current.number > tape.number ? { slug: current.slug, number: current.number } : null;
 
   const secret = process.env[tape.passwordEnv];
   if (!secret) return json({ error: "not_configured" }, 503);
@@ -46,10 +51,11 @@ export default async (req: Request, context: { params: Record<string, string> })
             endsAt: record.solvedAt + ARG_TIMER_MS,
             // From a Netlify variable, and only sent once solved — never in the repo or page source.
             revealEmbedUrl: process.env[filmUrlEnv(tape.number)] || null,
+            relocatedTo,
             now: Date.now(),
             ...extra,
           }
-        : { solved: false, now: Date.now() },
+        : { solved: false, relocatedTo, now: Date.now() },
     );
 
   if (req.method === "GET") {

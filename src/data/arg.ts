@@ -21,7 +21,7 @@
 //
 // Video links are NOT stored here (this repo is public) — they're Netlify
 // environment variables, by tape number:
-//   ARG_ARCHIVE_VIDEO_TAPE_<n>  "Exhibit A" video at the bottom of tape n (read at build time)
+//   ARG_ARCHIVE_VIDEO_TAPE_<n>  video at the bottom of tape n (read at build time)
 //   ARG_FILM_URL_TAPE_<n>       film the TV plays once tape n is solved (sent only after the solve)
 
 export const ARG_NOTIFY_EMAIL = "newworldfoolproductions@gmail.com";
