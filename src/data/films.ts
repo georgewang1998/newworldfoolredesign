@@ -103,7 +103,7 @@ export const films: Film[] = [
     genre: "Horror",
     statusLabel: undefined,
     videoEmbedUrl: "https://player.vimeo.com/video/1194892213?background=1&autoplay=1&loop=1&muted=1&byline=0&title=0&dnt=1",
-    watchUrl: "https://youtu.be/6kpKpttnuvw",
+    watchUrl: "https://youtu.be/C8TzKCo9Aj8",
     imdbUrl: "https://www.imdb.com/title/tt35234763/",
     poster: "/films/placeholder/mukbangd.webp",
     stillImage: "/FilmScreengrabs/Mukbang_still.webp",
